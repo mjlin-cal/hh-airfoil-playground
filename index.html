@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Hicks–Henne Airfoil Playground</title>
+  <style>
+    :root {
+      --bg: #0b0c10; /* dark slate */
+      --panel: #111218;
+      --ink: #e8eaed;
+      --muted: #a7aab0;
+      --accent: #6ea8fe;
+      --grid: #2a2d36;
+      --card: #141622;
+      --shadow: 0 10px 30px rgba(0,0,0,.35);
+    }
+    html, body { height: 100%; }
+    body {
+      margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      color: var(--ink); background: radial-gradient(1200px 600px at 20% -10%, #1b1f2a, #0c0d12 60%);
+    }
+    .wrap { max-width: 1100px; margin: 24px auto; padding: 0 16px; }
+    .title { font-size: clamp(22px, 2.2vw, 30px); font-weight: 700; letter-spacing: .2px; }
+    .subtitle { color: var(--muted); margin-top: 4px; font-size: 14px; }
+
+    .panel {
+      background: linear-gradient(180deg, #121420, #0e1018);
+      border: 1px solid #1d2130; border-radius: 16px; box-shadow: var(--shadow);
+      padding: 18px; margin-top: 18px;
+    }
+    .grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px; }
+    @media (max-width: 900px){ .grid { grid-template-columns: 1fr; } }
+
+    canvas { width: 100%; height: 420px; display: block; background: #0b0d14; border-radius: 14px; border: 1px solid #1c2130; }
+
+    .controls { display: grid; grid-template-columns: 1fr; gap: 12px; }
+    .card { background: var(--card); border: 1px solid #22263a; border-radius: 14px; padding: 14px; }
+    .row { display: grid; grid-template-columns: 120px 1fr 72px; gap: 10px; align-items: center; }
+    .row label { font-size: 12px; color: var(--muted); }
+    input[type="range"]{ width: 100%; accent-color: var(--accent); }
+    .value { font-variant-numeric: tabular-nums; font-size: 12px; color: #cfd3db; text-align: right; }
+
+    .buttons { display:flex; gap:10px; flex-wrap: wrap; margin-top: 10px; }
+    .btn {
+      background: #1a2236; color: #d7def0; border: 1px solid #28304a; border-radius: 10px; padding: 8px 12px; cursor: pointer; font-size: 13px;
+    }
+    .btn:hover { background:#202a44; }
+    .hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="title">Hicks–Henne Airfoil Playground</div>
+    <div class="subtitle">Single-file HTML (no frameworks). Adjust 10 Hicks–Henne amplitudes, thickness, and bump sharpness. Export coordinates for XFoil/CFD.</div>
+
+    <div class="grid">
+      <div class="panel">
+        <canvas id="plot" aria-label="Airfoil plot"></canvas>
+        <div class="buttons">
+          <button class="btn" id="resetBtn">Reset</button>
+          <button class="btn" id="exportBtn">Export CSV</button>
+        </div>
+        <div class="hint">Tip: amplitudes range ±0.06 chord. Baseline is symmetric NACA 00<span id="tLabel">12</span>.</div>
+      </div>
+
+      <div class="controls">
+        <div class="card">
+          <div class="row">
+            <label for="thickness">Baseline thickness</label>
+            <input id="thickness" type="range" min="0.04" max="0.18" step="0.001" value="0.12" />
+            <div class="value" id="thkVal">12.0%</div>
+          </div>
+          <div class="row">
+            <label for="t2">Width exponent (t₂)</label>
+            <input id="t2" type="range" min="0.8" max="6" step="0.01" value="2" />
+            <div class="value" id="t2Val">2.00</div>
+          </div>
+        </div>
+
+        <div class="card" id="ampsCard">
+          <!-- Amplitude sliders injected here -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ===== Math helpers =====
+    const N = 601; // resolution
+    const xs = Array.from({length:N}, (_,i)=> i/(N-1));
+
+    function hhBump(x, t1, t2){
+      const tt1 = Math.min(0.999, Math.max(0.001, t1));
+      const expo = Math.log(0.5) / Math.log(tt1);
+      const s = Math.sin(Math.PI * Math.pow(Math.max(0, Math.min(1, x)), expo));
+      const val = Math.pow(Math.max(0, s), Math.max(0.1, t2));
+      return Number.isFinite(val) ? val : 0;
+    }
+    function naca00Thickness(x, t){
+      const a0=0.2969, a1=-0.1260, a2=-0.3516, a3=0.2843, a4=-0.1015; // closed TE
+      return 5*t*(a0*Math.sqrt(Math.max(0,x)) + a1*x + a2*x*x + a3*x*x*x + a4*x*x*x*x);
+    }
+
+    // centers distributed away from LE/TE singularities
+    let centers = Array.from({length:10}, (_,i)=> 0.05 + 0.9*i/9);
+
+    // state
+    let amps = Array(10).fill(0);
+    let t2 = 2.0;
+    let thickness = 0.12;
+
+    // ===== UI wiring =====
+    const ampsCard = document.getElementById('ampsCard');
+    amps.forEach((_,i)=>{
+      const row = document.createElement('div');
+      row.className = 'row';
+      const lab = document.createElement('label');
+      lab.textContent = `Amplitude a${i+1}`;
+      lab.setAttribute('for', `a${i}`);
+      const input = document.createElement('input');
+      input.type='range'; input.min='-0.06'; input.max='0.06'; input.step='0.0005'; input.value='0'; input.id=`a${i}`;
+      const val = document.createElement('div');
+      val.className='value'; val.id=`aVal${i}`; val.textContent='0.0000';
+      input.addEventListener('input', ()=>{ amps[i]=+input.value; val.textContent=Number(input.value).toFixed(4); draw(); });
+      row.appendChild(lab); row.appendChild(input); row.appendChild(val);
+      ampsCard.appendChild(row);
+    });
+
+    const t2El = document.getElementById('t2');
+    const t2Val = document.getElementById('t2Val');
+    t2El.addEventListener('input', ()=>{ t2 = +t2El.value; t2Val.textContent=t2.toFixed(2); draw(); });
+
+    const thkEl = document.getElementById('thickness');
+    const thkVal = document.getElementById('thkVal');
+    const tLabel = document.getElementById('tLabel');
+    thkEl.addEventListener('input', ()=>{ thickness = +thkEl.value; thkVal.textContent=(thickness*100).toFixed(1)+"%"; tLabel.textContent = String(Math.round(thickness*100)).padStart(2,'0'); draw(); });
+
+    document.getElementById('resetBtn').addEventListener('click', ()=>{
+      amps = amps.map(()=>0);
+      for(let i=0;i<10;i++){
+        document.getElementById(`a${i}`).value = '0';
+        document.getElementById(`aVal${i}`).textContent = '0.0000';
+      }
+      t2 = 2.0; t2El.value = '2'; t2Val.textContent='2.00';
+      thickness = 0.12; thkEl.value='0.12'; thkVal.textContent='12.0%'; tLabel.textContent='12';
+      centers = Array.from({length:10}, (_,i)=> 0.05 + 0.9*i/9);
+      draw();
+    });
+
+    document.getElementById('exportBtn').addEventListener('click', ()=>{
+      const {upper, lower} = compute();
+      let csv = 'x, y_upper, y_lower\n';
+      for(let i=0;i<xs.length;i++) csv += `${xs[i].toFixed(6)}, ${upper[i].toFixed(6)}, ${lower[i].toFixed(6)}\n`;
+      const blob = new Blob([csv], {type:'text/csv'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'airfoil_coords.csv'; a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    // ===== Plotting =====
+    const canvas = document.getElementById('plot');
+    const ctx = canvas.getContext('2d');
+
+    function fitCanvas(){
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function compute(){
+      const offset = xs.map(x => amps.reduce((acc,a,i)=> acc + a*hhBump(x, centers[i], t2), 0));
+      const upper = xs.map((x,i)=> naca00Thickness(x, thickness)/2 + offset[i]);
+      const lower = xs.map((x,i)=> -naca00Thickness(x, thickness)/2 - offset[i]);
+      return {offset, upper, lower};
+    }
+
+    function drawAxes(){
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      const pad = 18;
+      ctx.clearRect(0,0,w,h);
+      // grid
+      ctx.strokeStyle = '#23283a'; ctx.lineWidth = 1;
+      for(let i=0;i<=10;i++){
+        const x = pad + (w-2*pad)*i/10; ctx.beginPath(); ctx.moveTo(x, pad); ctx.lineTo(x, h-pad); ctx.stroke();
+      }
+      for(let i=0;i<=8;i++){
+        const y = pad + (h-2*pad)*i/8; ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(w-pad, y); ctx.stroke();
+      }
+      // axes labels
+      ctx.fillStyle = '#8a90a6'; ctx.font = '12px system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial';
+      ctx.fillText('x (chord)', w - 72, h - 8);
+      ctx.save(); ctx.translate(8, 24); ctx.rotate(-Math.PI/2); ctx.fillText('y (chord)', 0, 0); ctx.restore();
+    }
+
+    function mapX(x, w, pad){ return pad + (w-2*pad) * x; }
+    function mapY(y, h, pad){ const ymin=-0.25, ymax=0.25; return h - (pad + (h-2*pad) * (y - ymin)/(ymax - ymin)); }
+
+    function strokePath(xArr, yArr, color){
+      const w = canvas.clientWidth, h = canvas.clientHeight, pad = 18;
+      ctx.beginPath();
+      ctx.moveTo(mapX(xArr[0],w,pad), mapY(yArr[0],h,pad));
+      for(let i=1;i<xArr.length;i++) ctx.lineTo(mapX(xArr[i],w,pad), mapY(yArr[i],h,pad));
+      ctx.strokeStyle = color; ctx.lineWidth = 2.4; ctx.stroke();
+    }
+
+    function draw(){
+      fitCanvas();
+      drawAxes();
+      const {upper, lower} = compute();
+      strokePath(xs, upper, '#e5e9f5');
+      strokePath(xs, lower, '#e5e9f5');
+      // bump center guide lines
+      const w = canvas.clientWidth, h = canvas.clientHeight, pad = 18;
+      ctx.strokeStyle = 'rgba(255,255,255,.10)'; ctx.lineWidth = 1;
+      centers.forEach(c=>{ ctx.beginPath(); ctx.moveTo(mapX(c,w,pad), pad); ctx.lineTo(mapX(c,w,pad), h-pad); ctx.stroke(); });
+    }
+
+    window.addEventListener('resize', draw);
+    draw();
+  </script>
+</body>
+</html>
